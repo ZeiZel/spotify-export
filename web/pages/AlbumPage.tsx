@@ -1,9 +1,9 @@
-import { Button, Empty, Result, Table, Tag } from 'antd';
+import { Button, Result, Table, Tag } from 'antd';
 import type { TableProps } from 'antd';
 import { HeartFilled } from '@ant-design/icons';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { Cover } from '../lib/covers';
-import { fmtDate, fmtDuration, fmtNum, fmtYear, tracksWord } from '../lib/format';
+import { fmtDate, fmtDuration, fmtNum, tracksWord } from '../lib/format';
 import { useStore } from '../lib/store';
 import type { AlbumTrack } from '../lib/types';
 
@@ -16,60 +16,22 @@ const TYPE_LABEL: Record<string, string> = {
 
 export function AlbumPage() {
   const { id } = useParams<{ id: string }>();
-  const [params] = useSearchParams();
   const { albumById, songByUri, artistByUri, hasPlays } = useStore();
   const album = id ? albumById.get(id) : undefined;
-  const discArtistId = params.get('artist');
-  const discArtist = discArtistId ? artistByUri.get(discArtistId) : undefined;
-  const discAlbum = !album && discArtist ? discArtist.albums.find((a) => a.id === id) : undefined;
 
-  if (!album && !discAlbum) {
+  if (!album) {
     return (
       <Result
         status="404"
         title="Альбом не найден"
-        extra={<Link to="/albums"><Button type="primary">Все альбомы</Button></Link>}
+        subTitle="В вашей библиотеке нет сохранённого альбома с таким id"
+        extra={<Link to="/albums"><Button type="primary">Сохранённые альбомы</Button></Link>}
       />
     );
   }
 
-  if (!album && discAlbum) {
-    const title = discAlbum.name ?? 'Релиз';
-    return (
-      <div>
-        <div className="detail-head">
-          <div className="detail-head__cover"><Cover url={discAlbum.cover} ownUri={discAlbum.uri} alt={title} /></div>
-          <div className="detail-head__info">
-            <div className="detail-head__type">{TYPE_LABEL[discAlbum.albumType ?? ''] ?? 'Релиз'}</div>
-            <h1 className="detail-head__title">{title}</h1>
-            <div className="detail-head__meta">
-              {discArtist && <span>{discArtist.name}</span>}
-              {discAlbum.releaseDate && <span>{fmtYear(discAlbum.releaseDate)}</span>}
-            </div>
-            <div className="detail-head__actions">
-              <Button type="primary" href={discAlbum.externalUrl} target="_blank" rel="noreferrer">Открыть в Spotify ↗</Button>
-              {discArtist && <Link to={`/artists/${discArtist.id}`}><Button>К исполнителю</Button></Link>}
-            </div>
-          </div>
-        </div>
-        <Empty className="empty-block" description="Треклист этого релиза не входит в библиотеку — откройте его в Spotify" />
-      </div>
-    );
-  }
-
-  if (!album) return null;
-
-  const tracks: AlbumTrack[] = album.tracks?.length
-    ? album.tracks
-    : album.songs
-        .map((uri) => songByUri.get(uri))
-        .filter(Boolean)
-        .map((s) => ({
-          uri: s!.uri, name: s!.name, artists: s!.artists, artistUris: s!.artistUris,
-          durationMs: s!.durationMs, trackNumber: null, discNumber: null,
-          explicit: s!.explicit, inLibrary: true,
-        }));
-  const inLibraryCount = tracks.filter((t) => t.inLibrary || songByUri.has(t.uri)).length;
+  const tracks: AlbumTrack[] = album.tracks ?? [];
+  const likedCount = tracks.filter((t) => t.inLibrary || songByUri.get(t.uri)?.like).length;
   const totalMs = tracks.reduce((sum, t) => sum + (t.durationMs ?? 0), 0);
   const multipleDiscs = new Set(tracks.map((t) => t.discNumber ?? 1)).size > 1;
 
@@ -77,19 +39,24 @@ export function AlbumPage() {
     {
       title: '#',
       key: 'num',
-      width: 54,
+      width: 62,
       align: 'right',
-      render: (_v, t, index) => <span className="row-index">{multipleDiscs ? `${t.discNumber ?? 1}.${t.trackNumber ?? index + 1}` : (t.trackNumber ?? index + 1)}</span>,
+      render: (_v, t, index) => (
+        <span className="row-index">
+          {multipleDiscs ? `${t.discNumber ?? 1}.${t.trackNumber ?? index + 1}` : (t.trackNumber ?? index + 1)}
+        </span>
+      ),
     },
     {
       title: 'Трек',
       key: 'title',
       render: (_v, t) => {
         const song = songByUri.get(t.uri);
+        const liked = t.inLibrary || song?.like;
         return (
           <div className="album-track">
             <span className="album-track__name">
-              {t.inLibrary || song ? <HeartFilled className="heart" title="Есть в вашей библиотеке" /> : null}
+              {liked ? <HeartFilled className="heart" title="В ваших любимых треках" /> : null}
               <span>{t.name ?? 'Без названия'}</span>
               {t.explicit ? <span className="explicit" title="Explicit">E</span> : null}
             </span>
@@ -128,7 +95,9 @@ export function AlbumPage() {
       align: 'right',
       render: (_v, t) => {
         const song = songByUri.get(t.uri);
-        return song ? <span className="plays-count">{fmtNum(song.plays ?? 0)}</span> : <span className="row-index">—</span>;
+        return song && (song.plays ?? 0) > 0
+          ? <span className="plays-count">{fmtNum(song.plays ?? 0)}</span>
+          : <span className="row-index">—</span>;
       },
       responsive: ['lg'],
     });
@@ -158,7 +127,7 @@ export function AlbumPage() {
       <div className="detail-head">
         <div className="detail-head__cover"><Cover url={album.cover} uris={album.artistUris} ownUri={album.uri} alt={album.name ?? ''} /></div>
         <div className="detail-head__info">
-          <div className="detail-head__type">{TYPE_LABEL[album.albumType ?? ''] ?? 'Альбом'}</div>
+          <div className="detail-head__type">Сохранённый {TYPE_LABEL[album.albumType ?? ''] ? TYPE_LABEL[album.albumType ?? ''].toLowerCase() : 'альбом'}</div>
           <h1 className="detail-head__title">{album.name}</h1>
           <div className="detail-head__artists">
             {album.artistUris.map((uri, i) => {
@@ -182,15 +151,15 @@ export function AlbumPage() {
             </div>
           )}
           <div className="detail-head__meta">
-            {album.releaseDate && <span>{fmtDate(album.releaseDate)}</span>}
+            {album.releaseDate && <span>выпущен {fmtDate(album.releaseDate)}</span>}
+            {album.savedAt && <span>сохранён {fmtDate(album.savedAt)}</span>}
             <span>{tracksWord(tracks.length)}</span>
             {totalMs > 0 && <span>{fmtDuration(totalMs)}</span>}
-            {inLibraryCount > 0 && <span>{fmtNum(inLibraryCount)} из них в вашей библиотеке</span>}
-            {album.like && <span>есть любимые треки</span>}
+            {likedCount > 0 && <span>{fmtNum(likedCount)} из них в любимых треках</span>}
           </div>
           <div className="detail-head__actions">
             <Button type="primary" href={album.externalUrl} target="_blank" rel="noreferrer">Открыть в Spotify ↗</Button>
-            <Link to="/albums"><Button>Все альбомы</Button></Link>
+            <Link to="/albums"><Button>Сохранённые альбомы</Button></Link>
           </div>
         </div>
       </div>
@@ -207,7 +176,7 @@ export function AlbumPage() {
           size="middle"
           className="song-table"
           scroll={{ x: 620 }}
-          locale={{ emptyText: 'Нет треков' }}
+          locale={{ emptyText: 'Треклист недоступен' }}
         />
       </div>
     </div>

@@ -35,8 +35,8 @@ export function ArtistsPage() {
   return (
     <div>
       <div className="page-head">
-        <h1 className="page-head__title">Исполнители</h1>
-        <div className="page-head__sub">{data.savedList.length} исполнителей из вашей библиотеки и подписок</div>
+        <h1 className="page-head__title">Подписки на исполнителей</h1>
+        <div className="page-head__sub">{data.savedList.length} исполнителей, на которых вы подписаны в Spotify</div>
       </div>
       <Flex wrap gap={12} className="table-toolbar">
         <Input

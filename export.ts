@@ -2,32 +2,36 @@
 /**
  * Spotify library exporter — Bun + TypeScript, driven by the signed-in Yab browser.
  *
- * 1. Library data (Liked Songs, playlists, tracks, artists, playlists metadata)
- *    comes from the Spotify Web Player endpoints used by the player itself,
- *    with a short-lived Web Player token obtained in memory via TOTP.
- * 2. Real Spotify genres, account e-mail and artist popularity come from the
- *    official Web API. The Web API token is obtained through the PKCE flow
- *    that Spotify's own web client uses: the accounts.spotify.com page is
- *    opened in an agent tab (so the already signed-in session authorises it),
- *    the code is exchanged in memory, and API calls run inside that tab.
- * 3. Albums get their full tracklist via the Web Player's `getAlbum` query.
+ * Exports ONLY what is saved in the profile:
+ *   • saved tracks   — Liked Songs (with added dates)
+ *   • saved albums   — albums saved (liked) in the library, with their tracklists
+ *   • followed artists — artists the user follows (subscriptions)
+ *   • playlists      — the user's own playlists (tracks + added dates)
+ *
+ * Track metadata for playlist entries is kept in `catalog` so playlists can be
+ * rendered, but the "songs" collection is Liked Songs only. No discographies
+ * or unrelated albums/tracks are collected.
+ *
+ * Endpoints: Spotify Web Player ones used by the player itself (spclient +
+ * Pathfinder) with an in-memory TOTP token, plus the official Web API for
+ * artist genres (best-effort; a local genre cache is kept in
+ * data/genres-cache.json so genres survive Web API quota limits).
  *
  * Tokens and cookies never touch the disk and are never logged.
  *
  * Usage:
  *   bun run export.ts                  # full export -> data/spotify.json
- *   bun run export.ts --skip-albums    # skip full album tracklists (faster)
- *   bun run export.ts --skip-overview  # skip artist overview/discography (faster)
+ *   bun run export.ts --skip-overview  # skip artist bios (faster)
  */
 
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const OUT = resolve(ROOT, args.includes('--out') ? args[args.indexOf('--out') + 1]! : 'data/spotify.json');
-const WITH_ALBUM_TRACKS = !args.includes('--skip-albums');
+const CACHE_PATH = join(ROOT, 'data/genres-cache.json');
 const WITH_ARTIST_OVERVIEW = !args.includes('--skip-overview');
 
 const OAUTH_CLIENT_ID = 'cfe923b2d660439caf2b557b21f31221';
@@ -119,14 +123,13 @@ export function obtainPlayerToken(tabId: string): string {
 }
 
 /**
- * Full Web API token with user scopes, obtained with the same PKCE flow
- * Spotify's own web client uses. The authorization page is opened in an agent
- * tab, so the signed-in session approves it silently (prompt=none).
+ * Web API token with user scopes via the PKCE flow of Spotify's web client:
+ * the accounts.spotify.com authorization page is opened in an agent tab and
+ * approved silently by the signed-in session (prompt=none).
  */
-async function obtainWebApiToken(): Promise<string> {
+export async function obtainWebApiToken(): Promise<string> {
   const verifier = randomBytes(64).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  const state = randomBytes(16).toString('base64url');
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: OAUTH_CLIENT_ID,
@@ -134,7 +137,7 @@ async function obtainWebApiToken(): Promise<string> {
     redirect_uri: OAUTH_REDIRECT,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    state,
+    state: randomBytes(16).toString('base64url'),
     response_mode: 'web_message',
     prompt: 'none',
   });
@@ -152,17 +155,16 @@ async function obtainWebApiToken(): Promise<string> {
     const err = html.match(/"error":\s*"([^"]+)"/);
     throw new Error(`Spotify authorization failed${err ? `: ${err[1]}` : ''}`);
   }
-  const body = new URLSearchParams({
-    client_id: OAUTH_CLIENT_ID,
-    grant_type: 'authorization_code',
-    code: codeMatch[1]!,
-    redirect_uri: OAUTH_REDIRECT,
-    code_verifier: verifier,
-  });
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
+    body: new URLSearchParams({
+      client_id: OAUTH_CLIENT_ID,
+      grant_type: 'authorization_code',
+      code: codeMatch[1]!,
+      redirect_uri: OAUTH_REDIRECT,
+      code_verifier: verifier,
+    }).toString(),
   });
   const json = await res.json() as { access_token?: string; error_description?: string; error?: string };
   if (!json.access_token) throw new Error(`Spotify token exchange failed: ${json.error_description ?? json.error ?? res.status}`);
@@ -181,6 +183,7 @@ function installerScript(playerToken: string): string {
       queryArtistOverview: 'eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7',
       fetchPlaylist: '5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b',
       getAlbum: '0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f',
+      libraryV3: '83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c',
     };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const idOf = (uri) => String(uri || '').split(':').pop();
@@ -226,9 +229,10 @@ function installerScript(playerToken: string): string {
     const S = {
       uid: null, profile: null, rootItems: [], following: null, publicPlaylists: null,
       liked: null, playlistsRaw: [],
-      trackEntries: {}, trackUris: [], likedUris: [],
-      decorated: {}, artistUris: [], artistNames: {}, artistDetails: {}, playlistMeta: {},
-      albumInfo: {}, albumUris: [], webToken: null, webMe: null, artistWeb: {},
+      trackEntries: {}, trackUris: [], likedUris: [], decorated: {},
+      followUris: [], followedNames: {}, artistDetails: {}, playlistMeta: {},
+      savedAlbums: [], albumUris: [], albumInfo: {},
+      webToken: null, webMe: null, artistWeb: {},
     };
     window.__spState = S;
 
@@ -248,7 +252,7 @@ function installerScript(playerToken: string): string {
         S.rootItems = rootlist?.contents?.items ?? [];
         S.following = await getJSON(SPCLIENT + '/user-profile-view/v3/profile/' + uid + '/following');
         S.publicPlaylists = await getJSON(SPCLIENT + '/user-profile-view/v3/profile/' + uid + '/playlists');
-        return JSON.stringify({ uid, playlists: S.rootItems.length, followed: S.following?.profiles?.length ?? 0 });
+        return JSON.stringify({ uid, playlists: S.rootItems.length, following: S.following?.profiles?.length ?? 0 });
       },
 
       async collectPlaylist(playlistId) {
@@ -299,11 +303,6 @@ function installerScript(playerToken: string): string {
           }
         }
         S.trackUris = Object.keys(S.trackEntries);
-        S.artistUris = [];
-        S.artistNames = {};
-        for (const p of S.following?.profiles ?? []) {
-          if (p.uri) { S.artistUris.push(p.uri); if (p.name) S.artistNames[p.uri] = p.name; }
-        }
         return JSON.stringify({ tracks: S.trackUris.length, liked: S.likedUris.length, playlists: S.playlistsRaw.filter(Boolean).length });
       },
 
@@ -314,62 +313,73 @@ function installerScript(playerToken: string): string {
         return JSON.stringify({ start, got: (data?.tracks ?? []).length });
       },
 
-      collectArtistUris() {
-        const set = new Set(S.artistUris);
-        for (const t of Object.values(S.decorated)) {
-          for (const a of t.artists?.items ?? []) {
-            if (a.uri) { set.add(a.uri); if (a.profile?.name) S.artistNames[a.uri] = a.profile.name; }
+      async collectSavedAlbums() {
+        S.savedAlbums = [];
+        let offset = 0, total = 0, ok = true;
+        for (;;) {
+          const body = JSON.stringify({
+            variables: {
+              filters: ['Albums'], order: null, textFilter: null,
+              features: ['LIKED_SONGS', 'YOUR_EPISODES_V2', 'CLIPS', 'EVENTS'],
+              limit: 50, offset, flatten: false, expandedFolders: [], folderUri: null, includeFoldersWhenFlattening: true,
+            },
+            operationName: 'libraryV3',
+            extensions: { persistedQuery: { version: 1, sha256Hash: SHA.libraryV3 } },
+          });
+          const r = await fetch(PATHFINDER, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body });
+          if (!r.ok) { ok = false; break; }
+          const j = await r.json();
+          const lib = j?.data?.me?.libraryV3;
+          if (!lib) { ok = false; break; }
+          total = lib.totalCount ?? total;
+          const items = lib.items ?? [];
+          for (const it of items) {
+            const uri = it?.item?._uri;
+            if (uri && uri.startsWith('spotify:album:')) {
+              S.savedAlbums.push({ uri, addedAt: it.addedAt?.isoString ?? null });
+            }
           }
+          offset += items.length;
+          if (!items.length || offset >= total) break;
         }
-        S.artistUris = [...set];
-        return JSON.stringify({ artists: S.artistUris.length });
+        S.albumUris = S.savedAlbums.map((a) => a.uri);
+        return JSON.stringify({ albums: S.savedAlbums.length, ok });
       },
 
-      async artistBatch(start, count) {
-        const chunk = S.artistUris.slice(start, start + count);
-        await mapLimit(chunk, 5, async (uri) => {
+      collectFollowed() {
+        S.followUris = [];
+        S.followedNames = {};
+        for (const p of S.following?.profiles ?? []) {
+          if (!p.uri) continue;
+          if (!S.followUris.includes(p.uri)) S.followUris.push(p.uri);
+          if (p.name) S.followedNames[p.uri] = p.name;
+        }
+        return JSON.stringify({ followed: S.followUris.length });
+      },
+
+      followedBatch(start, count) {
+        const chunk = S.followUris.slice(start, start + count);
+        return mapLimit(chunk, 5, async (uri) => {
           const d = await gq('queryArtistOverview', { uri, locale: 'en' });
           const a = d?.artistUnion;
           if (!a) return;
           S.artistDetails[uri] = {
             uri,
-            name: a.profile?.name ?? S.artistNames[uri] ?? idOf(uri),
+            name: a.profile?.name ?? S.followedNames[uri] ?? idOf(uri),
             cover: bestCover(a.visuals?.avatarImage?.sources) ??
               (S.following?.profiles ?? []).find((p) => p.uri === uri)?.image_url ?? null,
             followers: a.stats?.followers ?? null,
             monthlyListeners: a.stats?.monthlyListeners ?? null,
             biography: a.profile?.biography?.text ?? null,
-            saved: typeof a.saved === 'boolean' ? a.saved : (S.following?.profiles ?? []).some((p) => p.uri === uri),
-            discography: (a.discography?.albums?.items ?? []).flatMap((g) => (g.releases?.items ?? []).map((r) => ({
-              uri: r.uri, name: r.name, cover: bestCover(r.coverArt?.sources),
-              releaseDate: r.date?.isoString ?? (r.date?.year ? String(r.date.year) : null),
-              type: r.type ?? null,
-            }))),
           };
-        });
-        return JSON.stringify({ start, got: chunk.length });
-      },
-
-      collectAlbumUris() {
-        const list = [];
-        for (const t of Object.values(S.decorated)) {
-          const a = t?.albumOfTrack?.uri;
-          if (a && !list.includes(a)) list.push(a);
-        }
-        S.albumUris = list;
-        return JSON.stringify({ albums: list.length });
+        }).then(() => JSON.stringify({ start, got: chunk.length }));
       },
 
       async playlistMetaSlice(start, count) {
-        const all = [S.liked.id, ...S.playlistsRaw.filter(Boolean).map((p) => p.id)];
-        return await this.playlistMetaBatch(all.slice(start, start + count));
-      },
-
-      async playlistMetaBatch(playlistIds) {
-        await mapLimit(playlistIds, 4, async (id) => {
-          const d = await gq('fetchPlaylist', {
-            uri: 'spotify:playlist:' + id, offset: 0, limit: 1, enableWatchFeedEntrypoint: false,
-          });
+        const all = S.playlistsRaw.filter(Boolean).map((p) => p.id);
+        const ids = all.slice(start, start + count);
+        await mapLimit(ids, 4, async (id) => {
+          const d = await gq('fetchPlaylist', { uri: 'spotify:playlist:' + id, offset: 0, limit: 1, enableWatchFeedEntrypoint: false });
           const p = d?.playlistV2;
           if (p?.__typename === 'Playlist') {
             S.playlistMeta[id] = {
@@ -380,15 +390,12 @@ function installerScript(playerToken: string): string {
             };
           }
         });
-        return JSON.stringify({ got: playlistIds.length });
+        return JSON.stringify({ got: ids.length });
       },
 
       async albumSlice(start, count) {
-        return await this.albumBatch((S.albumUris ?? []).slice(start, start + count));
-      },
-
-      async albumBatch(albumUris) {
-        await mapLimit(albumUris, 4, async (uri) => {
+        const uris = S.albumUris.slice(start, start + count);
+        await mapLimit(uris, 4, async (uri) => {
           const tracks = [];
           let offset = 0, total = 0, info = null;
           for (;;) {
@@ -425,7 +432,7 @@ function installerScript(playerToken: string): string {
           }
           if (info) S.albumInfo[uri] = { ...info, tracks };
         });
-        return JSON.stringify({ got: albumUris.length });
+        return JSON.stringify({ got: uris.length });
       },
 
       setWebToken(token) { S.webToken = token; return JSON.stringify({ ok: true }); },
@@ -457,28 +464,11 @@ function installerScript(playerToken: string): string {
       },
 
       assemble() {
-        const GENRE_RULES = [
-          ['METALCORE', ['metalcore', 'deathcore', 'mathcore', 'electronicore', 'trancecore']],
-          ['POSTHARDCORE', ['post-hardcore', 'post hardcore', 'screamo', 'emo', 'pop punk', 'punk', 'alternative rock', 'post-punk', 'post punk', 'hardcore', 'midwest emo', 'emo rap']],
-          ['METAL', ['metal', 'doom', 'thrash', 'sludge', 'stoner', 'grindcore', 'djent', 'metalcore', 'deathcore']],
-          ['RAP', ['rap', 'hip hop', 'hip-hop', 'trap', 'drill', 'grime', 'phonk', 'r&b', 'drift phonk', 'cloud rap', 'emo rap', 'hyperpop']],
-          ['EDM', ['edm', 'electronic', 'hardstyle', 'hardcore techno', 'techno', 'house', 'trance', 'dubstep', 'electro', 'synthwave', 'drum and bass', 'dnb', 'future bass', 'bass', 'idm', 'uk garage', 'breakbeat', 'happy hardcore', 'hard dance', 'rawstyle', 'uptempo', 'frenchcore', 'gabber']],
-          ['WITCHHOUSE', ['witch house', 'witchhouse', 'darkwave', 'dark wave', 'industrial', 'goth', 'grave wave', 'occult', 'hexd']],
-        ];
-        const classify = (genres) => {
-          const text = (genres || []).join(' ').toLowerCase();
-          return GENRE_RULES.filter(([, keys]) => keys.some((k) => text.includes(k))).map(([g]) => g);
-        };
         const likedSet = new Set(S.likedUris);
-
-        const songs = S.trackUris.map((uri) => {
+        const toSong = (uri) => {
           const d = S.decorated[uri] ?? {};
           const entry = S.trackEntries[uri] ?? {};
-          const artistItems = d.artists?.items ?? [];
-          const artistUrisForTrack = artistItems.map((a) => a.uri).filter(Boolean);
-          const artistNamesForTrack = artistItems.map((a) => a.profile?.name).filter(Boolean);
-          const albumUri = d.albumOfTrack?.uri ?? null;
-          const genres = [...new Set(artistUrisForTrack.flatMap((u) => S.artistWeb[u]?.genres ?? []))];
+          const items = d.artists?.items ?? [];
           return {
             kind: 'Song', id: idOf(uri), uri,
             name: d.name ?? null,
@@ -489,88 +479,80 @@ function installerScript(playerToken: string): string {
             playlists: entry.playlists ?? [],
             durationMs: d.duration?.totalMilliseconds ?? null,
             explicit: d.contentRating?.label === 'EXPLICIT',
-            artists: artistNamesForTrack,
-            artistUris: artistUrisForTrack,
-            albumId: idOf(albumUri),
-            albumUri,
+            artists: items.map((a) => a.profile?.name).filter(Boolean),
+            artistUris: items.map((a) => a.uri).filter(Boolean),
+            albumId: idOf(d.albumOfTrack?.uri),
+            albumUri: d.albumOfTrack?.uri ?? null,
             albumName: d.albumOfTrack?.name ?? null,
             releaseDate: null,
             externalUrl: 'https://open.spotify.com/track/' + idOf(uri),
-            genres,
-            genre: classify(genres),
+            genres: [], genre: [],
           };
-        });
+        };
 
-        const songsByAlbum = {};
-        const songsByArtist = {};
-        for (const s of songs) {
-          if (s.albumId) (songsByAlbum[s.albumId] ??= []).push(s);
-          for (const a of s.artistUris) (songsByArtist[a] ??= []).push(s);
-        }
+        const catalog = S.trackUris.map(toSong);
+        const byUri = new Map(catalog.map((s) => [s.uri, s]));
+        const likedSongs = S.likedUris.map((u) => byUri.get(u)).filter(Boolean);
 
-        const albums = Object.entries(songsByAlbum).map(([albumId, list]) => {
-          const first = list[0];
-          const uri = 'spotify:album:' + albumId;
-          const info = S.albumInfo[uri] ?? null;
-          const fullTracks = (info?.tracks ?? []).map((t) => ({ ...t, inLibrary: Boolean(S.trackEntries[t.uri]) }));
-          const artistUris = info?.artists?.length ? info.artists.map((a) => a.uri) : first.artistUris;
-          const artistNames = info?.artists?.length ? info.artists.map((a) => a.name).filter(Boolean) : first.artists;
-          const genres = [...new Set(artistUris.flatMap((u) => S.artistWeb[u]?.genres ?? []))];
-          const releaseDate = info?.releaseDate ?? null;
-          for (const s of list) s.releaseDate = releaseDate;
+        const albums = S.savedAlbums.map(({ uri, addedAt }) => {
+          const info = S.albumInfo[uri] ?? {};
+          const id = idOf(uri);
+          const tracks = (info.tracks ?? []).map((t) => ({ ...t, inLibrary: likedSet.has(t.uri) }));
+          const artistUris = (info.artists ?? []).map((a) => a.uri).filter(Boolean);
+          const artists = (info.artists ?? []).map((a) => a.name).filter(Boolean);
+          for (const t of tracks) {
+            const c = byUri.get(t.uri);
+            if (c && info.releaseDate) c.releaseDate = info.releaseDate;
+          }
           return {
-            kind: 'Album', id: albumId, uri,
-            name: info?.name ?? first.albumName,
-            cover: info?.cover ?? first.cover,
-            like: list.some((s) => s.like),
-            releaseDate,
-            albumType: info?.albumType ?? null,
-            artists: artistNames,
-            artistUris,
-            songs: fullTracks.length ? fullTracks.map((t) => t.uri) : list.map((s) => s.uri),
-            tracks: fullTracks,
-            songCount: fullTracks.length || list.length,
-            librarySongCount: list.length,
-            externalUrl: 'https://open.spotify.com/album/' + albumId,
-            genres,
-            genre: classify(genres),
+            kind: 'Album', id, uri,
+            name: info.name ?? null,
+            cover: info.cover ?? null,
+            like: true,
+            savedAt: addedAt ?? null,
+            releaseDate: info.releaseDate ?? null,
+            albumType: info.albumType ?? null,
+            artists, artistUris,
+            songs: tracks.map((t) => t.uri),
+            tracks,
+            songCount: tracks.length,
+            librarySongCount: tracks.filter((t) => t.inLibrary).length,
+            externalUrl: 'https://open.spotify.com/album/' + id,
+            genres: [], genre: [],
           };
         });
 
-        const followingProfiles = S.following?.profiles ?? [];
-        const savedList = S.artistUris.map((uri) => {
+        const followedProfiles = S.following?.profiles ?? [];
+        const savedList = S.followUris.map((uri) => {
           const det = S.artistDetails[uri] ?? {};
-          const web = S.artistWeb[uri] ?? {};
-          const genres = web.genres ?? [];
-          const albumsOut = (det.discography ?? []).map((r) => ({
-            kind: 'Album', id: idOf(r.uri), uri: r.uri, name: r.name, cover: r.cover,
-            releaseDate: r.releaseDate, albumType: r.type, like: false, songs: [], songCount: 0,
-            externalUrl: 'https://open.spotify.com/album/' + idOf(r.uri),
-          }));
+          const prof = followedProfiles.find((p) => p.uri === uri) ?? {};
+          const albumsBy = albums.filter((a) => a.artistUris.includes(uri));
+          const songsBy = likedSongs.filter((s) => s.artistUris.includes(uri));
           return {
             kind: 'Author', id: idOf(uri), uri,
-            name: det.name ?? S.artistNames[uri] ?? idOf(uri),
-            cover: det.cover ?? web.image ?? followingProfiles.find((p) => p.uri === uri)?.image_url ?? null,
-            genres,
-            genre: classify(genres),
-            saved: det.saved ?? followingProfiles.some((p) => p.uri === uri),
-            followers: web.followers ?? det.followers ?? null,
+            name: det.name ?? prof.name ?? idOf(uri),
+            cover: det.cover ?? prof.image_url ?? null,
+            genres: [], genre: [],
+            saved: true,
+            followers: det.followers ?? null,
             monthlyListeners: det.monthlyListeners ?? null,
-            popularity: web.popularity ?? null,
+            popularity: null,
             biography: det.biography ?? null,
-            albums: albumsOut,
-            libraryAlbums: albums.filter((a) => a.artistUris.includes(uri)).map((a) => a.id),
-            songs: (songsByArtist[uri] ?? []).map((s) => s.uri),
-            songCount: (songsByArtist[uri] ?? []).length,
+            albums: albumsBy.map((a) => ({
+              kind: 'Album', id: a.id, uri: a.uri, name: a.name, cover: a.cover,
+              releaseDate: a.releaseDate, albumType: a.albumType, like: true,
+              songs: [], songCount: a.songCount, externalUrl: a.externalUrl,
+            })),
+            libraryAlbums: albumsBy.map((a) => a.id),
+            songs: songsBy.map((s) => s.uri),
+            songCount: songsBy.length,
             externalUrl: 'https://open.spotify.com/artist/' + idOf(uri),
           };
         });
 
-        const LIKED_ID = '37i9dQZF1F5p3rmiWPIYgZ';
         const publicByName = new Map((S.publicPlaylists?.public_playlists ?? []).map((p) => [p.uri, p]));
-        const allPlaylists = [S.liked, ...S.playlistsRaw.filter(Boolean)];
-        const playlists = allPlaylists.map((pl, idx) => {
-          const id = idx === 0 ? LIKED_ID : pl.id;
+        const playlists = S.playlistsRaw.filter(Boolean).map((pl) => {
+          const id = pl.id;
           const attrs = pl.attributes ?? {};
           const rootEntry = S.rootItems.find((r) => idOf(r.uri) === id);
           const pub = publicByName.get('spotify:playlist:' + id);
@@ -581,30 +563,27 @@ function installerScript(playerToken: string): string {
             addedBy: it.attributes?.addedBy ?? null,
           }));
           const cover = (attrs.pictureSize ?? []).sort((a, b) => (b.width || 0) - (a.width ?? 0))[0]?.url ??
-            meta.cover ?? pub?.image_url ?? (id === LIKED_ID ? 'https://misc.scdn.co/liked-songs/liked-songs-640.png' : null);
+            meta.cover ?? pub?.image_url ?? null;
           return {
             kind: 'Playlist', id, uri: 'spotify:playlist:' + id,
-            name: attrs.name ?? meta.name ?? pub?.name ?? (id === LIKED_ID ? 'Liked Songs' : id),
+            name: attrs.name ?? meta.name ?? pub?.name ?? id,
             description: attrs.description ?? meta.description ?? pub?.description ?? null,
             cover, format: attrs.format ?? meta.format ?? null, owner: attrs.owner ?? S.uid,
             public: attrs.public ?? Boolean(pub),
             createdAt: rootEntry?.attributes?.timestamp ? new Date(Number(rootEntry.attributes.timestamp)).toISOString() : null,
-            songs: items.map((i) => i.uri),
+            songs: items.map((i) => i.uri).filter((u) => u.startsWith('spotify:track:')),
             songItems: items,
             songCount: pl.total ?? items.length,
             externalUrl: 'https://open.spotify.com/playlist/' + id,
           };
         });
 
-        const webGenresCount = Object.values(S.artistWeb).filter((a) => (a.genres || []).length).length;
         const data = {
           meta: {
             exportedAt: new Date().toISOString(),
-            genresSource: webGenresCount ? 'spotify-web-api' : 'unavailable',
             counts: {
-              songs: songs.length, albums: albums.length, artists: savedList.length,
-              playlists: playlists.length, likedSongs: S.likedUris.length,
-              artistsWithSpotifyGenres: webGenresCount,
+              songs: likedSongs.length, albums: albums.length, artists: savedList.length,
+              playlists: playlists.length, catalogTracks: catalog.length, likedSongs: likedSet.size,
             },
           },
           account: {
@@ -614,7 +593,8 @@ function installerScript(playerToken: string): string {
             country: S.webMe?.country ?? S.profile?.country ?? null,
             product: S.webMe?.product ?? null,
           },
-          savedList, playlists, albums, songs,
+          savedList, playlists, albums, songs: likedSongs, catalog,
+          webArtists: S.artistWeb,
         };
         window.__spotifyExportJson = JSON.stringify(data);
         return JSON.stringify({ ok: true, length: window.__spotifyExportJson.length, counts: data.meta.counts });
@@ -624,7 +604,83 @@ function installerScript(playerToken: string): string {
   })()`;
 }
 
-export async function main() {
+const GENRE_RULES: [string, string[]][] = [
+  ['METALCORE', ['metalcore', 'deathcore', 'mathcore', 'electronicore', 'trancecore']],
+  ['POSTHARDCORE', ['post-hardcore', 'post hardcore', 'screamo', 'emo', 'pop punk', 'punk', 'alternative rock', 'post-punk', 'post punk', 'hardcore', 'midwest emo', 'emo rap']],
+  ['METAL', ['metal', 'doom', 'thrash', 'sludge', 'stoner', 'grindcore', 'djent', 'metalcore', 'deathcore']],
+  ['RAP', ['rap', 'hip hop', 'hip-hop', 'trap', 'drill', 'grime', 'phonk', 'r&b', 'drift phonk', 'cloud rap', 'emo rap', 'hyperpop']],
+  ['EDM', ['edm', 'electronic', 'hardstyle', 'hardcore techno', 'techno', 'house', 'trance', 'dubstep', 'electro', 'synthwave', 'drum and bass', 'dnb', 'future bass', 'bass', 'idm', 'uk garage', 'breakbeat', 'happy hardcore', 'hard dance', 'rawstyle', 'uptempo', 'frenchcore', 'gabber']],
+  ['WITCHHOUSE', ['witch house', 'witchhouse', 'darkwave', 'dark wave', 'industrial', 'goth', 'grave wave', 'occult', 'hexd']],
+];
+
+function classify(genres: string[]): string[] {
+  const text = genres.join(' ').toLowerCase();
+  return GENRE_RULES.filter(([, keys]) => keys.some((k) => text.includes(k))).map(([g]) => g);
+}
+
+interface CacheArtist {
+  genres: string[];
+  followers?: number | null;
+  popularity?: number | null;
+}
+interface GenreCache {
+  updatedAt?: string;
+  artists: Record<string, CacheArtist>;
+}
+
+/** Applies Spotify genres from the local cache (updated with fresh Web API data). */
+function applyGenres(data: any, cache: GenreCache): void {
+  const fresh: Record<string, any> = data.webArtists ?? {};
+  for (const [uri, w] of Object.entries(fresh)) {
+    const prev = cache.artists[uri] ?? { genres: [] };
+    cache.artists[uri] = {
+      genres: (w as any).genres?.length ? (w as any).genres : prev.genres,
+      followers: (w as any).followers ?? prev.followers ?? null,
+      popularity: (w as any).popularity ?? prev.popularity ?? null,
+    };
+  }
+  delete data.webArtists;
+  cache.updatedAt = new Date().toISOString();
+
+  const genresOf = (uri: string): string[] => cache.artists[uri]?.genres ?? [];
+
+  for (const a of data.savedList as any[]) {
+    a.genres = [...new Set([...(genresOf(a.uri)), ...a.genres])];
+    a.genre = classify(a.genres);
+    a.followers = a.followers ?? cache.artists[a.uri]?.followers ?? null;
+    a.popularity = a.popularity ?? cache.artists[a.uri]?.popularity ?? null;
+  }
+  for (const s of data.catalog as any[]) {
+    s.genres = [...new Set((s.artistUris ?? []).flatMap(genresOf))];
+    s.genre = classify(s.genres);
+  }
+  for (const s of data.songs as any[]) {
+    s.genres = [...new Set((s.artistUris ?? []).flatMap(genresOf))];
+    s.genre = classify(s.genres);
+  }
+  for (const a of data.albums as any[]) {
+    a.genres = [...new Set((a.artistUris ?? []).flatMap(genresOf))];
+    a.genre = classify(a.genres);
+  }
+  data.meta.genresSource = 'spotify-web-api';
+  data.meta.genresCached = Object.values(cache.artists).filter((a) => a.genres.length).length;
+}
+
+async function main() {
+  const previous = (await Bun.file(OUT).exists()) ? JSON.parse(await Bun.file(OUT).text()) : null;
+  let cache: GenreCache = (await Bun.file(CACHE_PATH).exists())
+    ? JSON.parse(await Bun.file(CACHE_PATH).text())
+    : { artists: {} };
+  if (!cache.artists) cache.artists = {};
+  // Seed the cache with genres from the previous export snapshot, if any.
+  if (previous?.savedList) {
+    for (const a of previous.savedList as any[]) {
+      if ((a.genres?.length || a.followers != null) && !cache.artists[a.uri]) {
+        cache.artists[a.uri] = { genres: a.genres ?? [], followers: a.followers ?? null, popularity: a.popularity ?? null };
+      }
+    }
+  }
+
   const tabArg = args.indexOf('--tab');
   let tabId: string;
   if (tabArg >= 0 && args[tabArg + 1]) {
@@ -637,83 +693,78 @@ export async function main() {
   const call = (expression: string): any =>
     yabJson(`const t = tab(${ref}); return await t.eval(${JSON.stringify(expression)});`);
 
-  const stateInfo = call('JSON.stringify(typeof window.__spState === "object" && typeof window.__spApi === "object" ? { tracks: window.__spState.trackUris.length, artistsDone: Object.keys(window.__spState.artistDetails || {}).length } : { tracks: 0, artistsDone: 0 })');
-  const resuming = stateInfo.tracks > 0;
+  const playerToken = obtainPlayerToken(tabId);
+  call(installerScript(playerToken));
 
-  if (!resuming) {
-    const playerToken = obtainPlayerToken(tabId);
-    call(installerScript(playerToken));
-    console.log('[export] Library:');
-    console.log('  ', call('window.__spApi.collectIdentity()'));
-    console.log('  ', call('window.__spApi.collectLiked()'));
-    const rootCount = JSON.parse(call('JSON.stringify(window.__spState.rootItems.length)')) as number;
-    for (let i = 0; i < rootCount; i++) {
-      process.stdout.write(`  playlist ${i + 1}/${rootCount}\r`);
-      call(`window.__spApi.collectPlaylistByIndex(${i})`);
-    }
-    console.log('');
-    console.log('  ', call('window.__spApi.buildTrackIndex()'));
-    const trackCount = JSON.parse(call('JSON.stringify(window.__spState.trackUris.length)')) as number;
-    for (let i = 0; i < trackCount; i += 50) {
-      process.stdout.write(`  tracks ${Math.min(i + 50, trackCount)}/${trackCount}\r`);
-      call(`window.__spApi.decorateBatch(${i}, 50)`);
-    }
-    console.log('');
-    console.log('[export] Collecting artist references...');
-    console.log('  ', call('window.__spApi.collectArtistUris()'));
-  } else {
-    console.log(`[export] Resuming in tab ${tabId}: ${stateInfo.tracks} tracks, ${stateInfo.artistsDone} artist overviews already collected`);
+  console.log('[export] Library:');
+  console.log('  ', call('window.__spApi.collectIdentity()'));
+  console.log('  ', call('window.__spApi.collectLiked()'));
+  const rootCount = JSON.parse(call('JSON.stringify(window.__spState.rootItems.length)')) as number;
+  for (let i = 0; i < rootCount; i++) {
+    process.stdout.write(`  playlist ${i + 1}/${rootCount}\r`);
+    call(`window.__spApi.collectPlaylistByIndex(${i})`);
   }
+  console.log('');
+  console.log('  ', call('window.__spApi.buildTrackIndex()'));
+  const trackCount = JSON.parse(call('JSON.stringify(window.__spState.trackUris.length)')) as number;
+  for (let i = 0; i < trackCount; i += 50) {
+    process.stdout.write(`  track metadata ${Math.min(i + 50, trackCount)}/${trackCount}\r`);
+    call(`window.__spApi.decorateBatch(${i}, 50)`);
+  }
+  console.log('');
 
-  const artistCount = JSON.parse(call('JSON.stringify(window.__spState.artistUris.length)')) as number;
-  const artistsDone = JSON.parse(call('JSON.stringify(Object.keys(window.__spState.artistDetails || {}).length)')) as number;
+  console.log('[export] Saved albums:');
+  console.log('  ', call('window.__spApi.collectSavedAlbums()'));
+
+  console.log('[export] Followed artists:');
+  console.log('  ', call('window.__spApi.collectFollowed()'));
+  const followedCount = JSON.parse(call('JSON.stringify(window.__spState.followUris.length)')) as number;
   if (WITH_ARTIST_OVERVIEW) {
-    const start = Math.floor(artistsDone / 12) * 12;
-    for (let i = start; i < artistCount; i += 12) {
-      process.stdout.write(`  artists ${Math.min(i + 12, artistCount)}/${artistCount}\r`);
-      call(`window.__spApi.artistBatch(${i}, 12)`);
+    for (let i = 0; i < followedCount; i += 12) {
+      process.stdout.write(`  artist bios ${Math.min(i + 12, followedCount)}/${followedCount}\r`);
+      call(`window.__spApi.followedBatch(${i}, 12)`);
     }
     console.log('');
   }
 
-  console.log('[export] Authorising Spotify Web API (genres, e-mail)...');
-  let webToken: string | null = null;
+  // Optional: refresh genres/account via the official Web API when quota allows.
   try {
-    webToken = await obtainWebApiToken();
+    const webToken = await obtainWebApiToken();
     call(`window.__spApi.setWebToken(${JSON.stringify(webToken)})`);
     const me = call('window.__spApi.webApiMe()');
-    console.log('  ', me);
-    const artistTotal = JSON.parse(call('JSON.stringify(window.__spState.artistUris.length)')) as number;
-    let ok = 0;
-    for (let i = 0; i < artistTotal; i += 50) {
-      process.stdout.write(`  genres ${Math.min(i + 50, artistTotal)}/${artistTotal}\r`);
-      const res = call(`window.__spApi.webApiArtistBatch(window.__spState.artistUris.slice(${i}, ${i + 50}))`);
-      if (res?.ok) ok += res.got ?? 0;
+    console.log('[export] Web API:', JSON.stringify(me));
+    if (me?.ok) {
+      const candidateUris = JSON.parse(call('JSON.stringify([...new Set([...window.__spState.followUris, ...window.__spState.likedUris.flatMap((u) => (window.__spState.decorated[u]?.artists?.items ?? []).map((a) => a.uri)).filter(Boolean)])])'));
+      const missing = (candidateUris as string[]).filter((u) => !cache.artists[u]?.genres?.length);
+      if (missing.length) {
+        console.log(`[export] Requesting Spotify genres for ${missing.length} artists not in cache...`);
+        let quotaBlocked = false;
+        for (let i = 0; i < missing.length && !quotaBlocked; i += 50) {
+          const res = call(`window.__spApi.webApiArtistBatch(${JSON.stringify(missing.slice(i, i + 50))})`);
+          if (!res?.ok) { quotaBlocked = true; console.log(`  Web API quota limit hit (${res?.status}); using local genre cache`); }
+          else process.stdout.write(`  genres ${Math.min(i + 50, missing.length)}/${missing.length}\r`);
+        }
+        console.log('');
+      }
     }
-    console.log('');
-    console.log(`  Web API artists with data: ${ok}`);
   } catch (e) {
-    console.warn('  Web API enrichment failed:', String(e).slice(0, 300));
+    console.warn('[export] Web API enrichment skipped:', String(e).slice(0, 160));
   }
 
-  const playlistCount = JSON.parse(call('JSON.stringify(1 + window.__spState.playlistsRaw.filter(Boolean).length)')) as number;
-  const playlistDone = JSON.parse(call('JSON.stringify(Object.keys(window.__spState.playlistMeta || {}).length)')) as number;
-  for (let i = Math.floor(playlistDone / 10) * 10; i < playlistCount; i += 10) {
+  const playlistCount = JSON.parse(call('JSON.stringify(window.__spState.playlistsRaw.filter(Boolean).length)')) as number;
+  for (let i = 0; i < playlistCount; i += 10) {
     process.stdout.write(`  playlist details ${Math.min(i + 10, playlistCount)}/${playlistCount}\r`);
     call(`window.__spApi.playlistMetaSlice(${i}, 10)`);
   }
   console.log('');
 
-  if (WITH_ALBUM_TRACKS) {
-    const albumCount = call('window.__spApi.collectAlbumUris()').albums as number;
-    const albumsDone = JSON.parse(call('JSON.stringify(Object.keys(window.__spState.albumInfo || {}).length)')) as number;
-    console.log(`[export] Fetching full tracklists for ${albumCount} albums (already ${albumsDone})...`);
-    for (let i = Math.floor(albumsDone / 8) * 8; i < albumCount; i += 8) {
-      process.stdout.write(`  albums ${Math.min(i + 8, albumCount)}/${albumCount}\r`);
-      call(`window.__spApi.albumSlice(${i}, 8)`);
-    }
-    console.log('');
+  const albumCount = JSON.parse(call('JSON.stringify(window.__spState.albumUris.length)')) as number;
+  console.log(`[export] Fetching tracklists for ${albumCount} saved albums...`);
+  for (let i = 0; i < albumCount; i += 8) {
+    process.stdout.write(`  albums ${Math.min(i + 8, albumCount)}/${albumCount}\r`);
+    call(`window.__spApi.albumSlice(${i}, 8)`);
   }
+  console.log('');
 
   const result = call('window.__spApi.assemble()');
   if (!result.ok) throw new Error(`Assembly failed: ${JSON.stringify(result)}`);
@@ -729,9 +780,24 @@ export async function main() {
     process.stdout.write(`[export] Saving ${json.length}/${total}\r`);
   }
   process.stdout.write('\n');
-  const parsed = JSON.parse(json);
-  await Bun.write(OUT, JSON.stringify(parsed, null, 2));
-  console.log(`[export] Saved ${OUT} (${(Buffer.byteLength(json) / 1024 / 1024).toFixed(2)} MB)`);
+  const data = JSON.parse(json);
+
+  // Account details are kept from the previous export if the Web API is unavailable.
+  if (previous?.account) {
+    data.account = {
+      name: data.account?.name ?? previous.account.name ?? null,
+      email: data.account?.email ?? previous.account.email ?? null,
+      id: data.account?.id ?? previous.account.id ?? null,
+      country: data.account?.country ?? previous.account.country ?? null,
+      product: data.account?.product ?? previous.account.product ?? null,
+    };
+  }
+
+  applyGenres(data, cache);
+  await Bun.write(CACHE_PATH, JSON.stringify(cache));
+  await Bun.write(OUT, JSON.stringify(data, null, 2));
+  console.log(`[export] Saved ${OUT} (${(Buffer.byteLength(JSON.stringify(data)) / 1024 / 1024).toFixed(2)} MB)`);
+  console.log(`[export] Genres cache: ${Object.keys(cache.artists).length} artists`);
   try { yab(`const t = tab(${ref}); t.close(); return 'ok';`); } catch { /* tab might already be closed */ }
 }
 

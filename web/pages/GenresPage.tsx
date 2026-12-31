@@ -31,7 +31,7 @@ export function GenresPage() {
       <div className="page-head">
         <h1 className="page-head__title">Жанры Spotify</h1>
         <div className="page-head__sub">
-          {genreStats.length} жанров, которые Spotify назначает исполнителям вашей библиотеки
+          {genreStats.length} жанров Spotify у ваших любимых треков и подписок
         </div>
       </div>
 

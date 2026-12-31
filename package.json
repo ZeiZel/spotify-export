@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "export": "bun run export.ts",
-    "export:fast": "bun run export.ts --skip-albums --skip-overview",
+    "export:fast": "bun run export.ts --skip-overview",
     "import:history": "bun run importHistory.ts",
     "dev": "bun --hot run server.ts",
     "start": "bun run server.ts",

@@ -9,7 +9,6 @@ import { StoreContext, type GenreStat, type Store } from './lib/store';
 import type { Album, Author, Playlist, Song, SpotifyExport } from './lib/types';
 import { HomePage } from './pages/HomePage';
 import { SongsPage } from './pages/SongsPage';
-import { LikedPage } from './pages/LikedPage';
 import { PlaylistsPage } from './pages/PlaylistsPage';
 import { PlaylistPage } from './pages/PlaylistPage';
 import { ArtistsPage } from './pages/ArtistsPage';
@@ -72,7 +71,6 @@ const themeConfig = {
 const NAV = [
   { key: '/', label: 'Обзор' },
   { key: '/songs', label: 'Треки' },
-  { key: '/liked', label: 'Любимые' },
   { key: '/playlists', label: 'Плейлисты' },
   { key: '/artists', label: 'Исполнители' },
   { key: '/albums', label: 'Альбомы' },
@@ -80,7 +78,10 @@ const NAV = [
 ];
 
 function buildStore(data: SpotifyExport): Store {
-  const songByUri = new Map<string, Song>(data.songs.map((s) => [s.uri, s]));
+  const songByUri = new Map<string, Song>();
+  for (const song of [...data.songs, ...(data.catalog ?? [])]) {
+    if (!songByUri.has(song.uri)) songByUri.set(song.uri, song);
+  }
   const artistByUri = new Map<string, Author>(data.savedList.map((a) => [a.uri, a]));
   const albumById = new Map<string, Album>(data.albums.map((a) => [a.id, a]));
   const playlistById = new Map<string, Playlist>(data.playlists.map((p) => [p.id, p]));
@@ -167,7 +168,7 @@ function AppShell() {
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/songs" element={<SongsPage />} />
-            <Route path="/liked" element={<LikedPage />} />
+            <Route path="/liked" element={<Navigate to="/songs" replace />} />
             <Route path="/playlists" element={<PlaylistsPage />} />
             <Route path="/playlists/:id" element={<PlaylistPage />} />
             <Route path="/artists" element={<ArtistsPage />} />

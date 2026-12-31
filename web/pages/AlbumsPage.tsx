@@ -7,7 +7,7 @@ import { useStore } from '../lib/store';
 export function AlbumsPage() {
   const { data } = useStore();
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<'date' | 'name' | 'songs' | 'plays'>('date');
+  const [sort, setSort] = useState<'saved' | 'release' | 'name' | 'songs' | 'plays'>('saved');
 
   const albums = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -16,16 +16,17 @@ export function AlbumsPage() {
       .sort((a, b) => {
         if (sort === 'name') return (a.name ?? '').localeCompare(b.name ?? '', 'ru');
         if (sort === 'songs') return b.songCount - a.songCount;
+        if (sort === 'release') return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '');
         if (sort === 'plays') return (b.plays ?? 0) - (a.plays ?? 0) || b.songCount - a.songCount;
-        return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '');
+        return (b.savedAt ?? '').localeCompare(a.savedAt ?? '');
       });
   }, [data.albums, query, sort]);
 
   return (
     <div>
       <div className="page-head">
-        <h1 className="page-head__title">Альбомы</h1>
-        <div className="page-head__sub">{data.albums.length} альбомов и синглов с треками из вашей библиотеки</div>
+        <h1 className="page-head__title">Сохранённые альбомы</h1>
+        <div className="page-head__sub">{data.albums.length} альбомов, которые вы сохранили в библиотеке Spotify</div>
       </div>
       <Flex wrap gap={12} className="table-toolbar">
         <Input
@@ -41,7 +42,8 @@ export function AlbumsPage() {
           onChange={setSort}
           className="toolbar-playlists"
           options={[
-            { value: 'date', label: 'Сначала новые релизы' },
+            { value: 'saved', label: 'Сначала недавно сохранённые' },
+            { value: 'release', label: 'Сначала новые релизы' },
             { value: 'name', label: 'По названию' },
             { value: 'songs', label: 'Сначала больше треков' },
             ...(data.meta.plays ? [{ value: 'plays', label: 'Сначала больше прослушиваний' }] : []),
@@ -49,9 +51,13 @@ export function AlbumsPage() {
         />
       </Flex>
       <div className="table-summary">Найдено: {albums.length}</div>
-      <div className="card-grid">
-        {albums.map((a) => <AlbumCard key={a.id} album={a} />)}
-      </div>
+      {albums.length ? (
+        <div className="card-grid">
+          {albums.map((a) => <AlbumCard key={a.id} album={a} />)}
+        </div>
+      ) : (
+        <div className="empty-block">Ничего не найдено</div>
+      )}
     </div>
   );
 }

@@ -9,8 +9,12 @@ export function SongsPage() {
   return (
     <div>
       <div className="page-head">
-        <h1 className="page-head__title">{genre ? `Жанр: ${genre}` : 'Все треки'}</h1>
-        <div className="page-head__sub">{data.songs.length} треков в библиотеке · жанры из Spotify</div>
+        <h1 className="page-head__title">{genre ? `Жанр: ${genre}` : 'Сохранённые треки'}</h1>
+        <div className="page-head__sub">
+          {genre
+            ? `Треки из ваших любимых с жанром Spotify «${genre}»`
+            : `${data.songs.length} треков в «Мне нравится» · жанры из Spotify`}
+        </div>
       </div>
       <SongTable
         key={genre || 'all'}

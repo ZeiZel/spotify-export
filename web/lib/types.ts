@@ -73,6 +73,8 @@ export interface Album extends Metadata, Status {
   uri: string;
   releaseDate: string | null;
   albumType: string | null;
+  /** When the album was saved to the library (ISO date). */
+  savedAt?: string | null;
   artists: string[];
   artistUris: string[];
   songs: string[];
@@ -152,14 +154,21 @@ export interface SpotifyExport {
       artists: number;
       playlists: number;
       likedSongs: number;
+      catalogTracks?: number;
       artistsWithSpotifyGenres?: number;
     };
     plays?: PlaysMeta;
   };
+  /** Artists the user follows. */
   savedList: Author[];
+  /** The user's own playlists (Liked Songs is not duplicated here). */
   playlists: Playlist[];
+  /** Albums saved (liked) in the library. */
   albums: Album[];
+  /** Saved tracks — Liked Songs only. */
   songs: Song[];
+  /** Track metadata for every track referenced by playlists (lookup only). */
+  catalog: Song[];
 }
 
 export const GENRE_LABELS: Record<Genre, string> = {

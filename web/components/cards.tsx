@@ -2,8 +2,7 @@ import { Card, Tag } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { Cover } from '../lib/covers';
 import { fmtNum, fmtYear, tracksWord } from '../lib/format';
-import type { Album, ArtistAlbum, Author, Playlist } from '../lib/types';
-import { useStore } from '../lib/store';
+import type { Album, Author, Playlist } from '../lib/types';
 
 const pluralArtists = (n: number) => {
   const n10 = n % 10, n100 = n % 100;
@@ -16,9 +15,7 @@ export function PlaylistCard({ playlist }: { playlist: Playlist }) {
   const navigate = useNavigate();
   const unavailable = !playlist.songCount && (playlist.name === playlist.id);
   const name = unavailable ? 'Недоступный плейлист' : (playlist.name ?? playlist.id);
-  const sub = playlist.format === 'liked-songs'
-    ? `${tracksWord(playlist.songCount)} · любимые`
-    : playlist.songCount ? tracksWord(playlist.songCount) : 'Нет доступных треков';
+  const sub = playlist.songCount ? tracksWord(playlist.songCount) : 'Нет доступных треков';
   return (
     <Card
       hoverable
@@ -67,29 +64,6 @@ export function AlbumCard({ album }: { album: Album }) {
       <div className="media-card__sub ellipsis" title={album.artists.join(', ')}>{album.artists.join(', ') || '—'}</div>
       <div className="media-card__sub ellipsis">
         {[fmtYear(album.releaseDate), type, tracksWord(album.songCount)].filter((x) => x && x !== '—').join(' · ')}
-      </div>
-    </Card>
-  );
-}
-
-export function DiscographyCard({ album }: { album: ArtistAlbum }) {
-  const navigate = useNavigate();
-  const { albumById } = useStore();
-  const inExport = albumById.has(album.id);
-  const type = album.albumType ? album.albumType.toLowerCase() : '';
-  return (
-    <Card
-      hoverable
-      className="media-card"
-      onClick={() => {
-        if (inExport) navigate(`/albums/${album.id}`);
-        else window.open(album.externalUrl, '_blank', 'noopener');
-      }}
-      cover={<div className="media-card__cover"><Cover url={album.cover} ownUri={album.uri} alt={album.name ?? ''} /></div>}
-    >
-      <div className="media-card__title ellipsis" title={album.name ?? ''}>{album.name}</div>
-      <div className="media-card__sub ellipsis">
-        {[fmtYear(album.releaseDate), type, inExport ? 'в библиотеке' : 'Spotify ↗'].filter((x) => x && x !== '—').join(' · ') || 'Релиз'}
       </div>
     </Card>
   );

@@ -5,24 +5,25 @@ import { SongTable } from '../components/SongTable';
 import { SectionHead } from '../components/ui';
 import { fmtDate, fmtLongDuration, fmtNum, tracksWord } from '../lib/format';
 import { useStore } from '../lib/store';
-import type { Song } from '../lib/types';
 
 export function HomePage() {
-  const { data, hasPlays, genreStats } = useStore();
-  const liked = data.songs
-    .filter((s) => s.like)
-    .sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? ''));
+  const { data, hasPlays, genreStats, songByUri } = useStore();
+  const liked = [...data.songs].sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? ''));
   const recent = liked.slice(0, 10);
-  const topArtists = [...data.savedList]
-    .filter((a) => a.songCount > 0)
-    .sort((a, b) => b.songCount - a.songCount || (b.monthlyListeners ?? 0) - (a.monthlyListeners ?? 0))
-    .slice(0, 8);
-  const topAlbums = [...data.albums]
-    .sort((a, b) => (b.like ? 1 : 0) - (a.like ? 1 : 0) || (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''))
-    .slice(0, 6);
+  const artistsBySongs = [...data.savedList].sort(
+    (a, b) => b.songCount - a.songCount || (b.monthlyListeners ?? 0) - (a.monthlyListeners ?? 0),
+  );
+  const followedPreview = artistsBySongs.slice(0, 8);
+  const savedAlbums = [...data.albums].sort(
+    (a, b) => (b.savedAt ?? '').localeCompare(a.savedAt ?? '') || (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''),
+  );
   const plays = data.meta.plays;
   const topPlays = hasPlays
-    ? ([...data.songs].sort((a, b) => (b.plays ?? 0) - (a.plays ?? 0)).slice(0, 10) as Song[])
+    ? [...data.catalog]
+        .map((s) => songByUri.get(s.uri) ?? s)
+        .filter((s) => (s.plays ?? 0) > 0)
+        .sort((a, b) => (b.plays ?? 0) - (a.plays ?? 0))
+        .slice(0, 10)
     : [];
 
   return (
@@ -31,19 +32,19 @@ export function HomePage() {
         <div className="hero-panel__eyebrow">Spotify · личная коллекция</div>
         <h1 className="hero-panel__title">{data.account.name ?? 'Моя музыка'}</h1>
         <div className="hero-panel__meta">
-          <span>{tracksWord(data.songs.length)}</span>
-          <span>{data.playlists.length} плейлистов</span>
-          <span>{fmtNum(data.savedList.length)} исполнителей</span>
+          <span>{tracksWord(data.songs.length)} в любимых</span>
+          <span>{fmtNum(data.playlists.length)} плейлистов</span>
+          <span>{fmtNum(data.savedList.length)} подписок</span>
+          <span>{fmtNum(data.albums.length)} сохранённых альбомов</span>
           <span>Обновлено {fmtDate(data.meta.exportedAt)}</span>
         </div>
       </section>
 
       <Row gutter={[14, 14]} className="stats-row">
-        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Треки" value={data.songs.length} /></Card></Col>
-        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Любимые" value={data.meta.counts.likedSongs} /></Card></Col>
+        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Любимые треки" value={data.songs.length} /></Card></Col>
         <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Плейлисты" value={data.playlists.length} /></Card></Col>
-        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Исполнители" value={data.savedList.length} /></Card></Col>
-        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Альбомы" value={data.albums.length} /></Card></Col>
+        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Сохранённые альбомы" value={data.albums.length} /></Card></Col>
+        <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Подписки" value={data.savedList.length} /></Card></Col>
         {plays ? (
           <>
             <Col xs={12} sm={8} lg={4}><Card className="stat-card"><Statistic title="Ваши прослушивания" value={plays.totalPlays} /></Card></Col>
@@ -66,7 +67,7 @@ export function HomePage() {
         </>
       )}
 
-      <SectionHead title="Недавно добавленные в любимые" to="/liked" />
+      <SectionHead title="Недавно добавленные в любимые" to="/songs" />
       <SongTable songs={recent} showToolbar={false} showPagination={false} showGenres={false} />
 
       {genreStats.length > 0 && (
@@ -82,14 +83,14 @@ export function HomePage() {
         </>
       )}
 
-      <SectionHead title="Любимые исполнители" to="/artists" />
+      <SectionHead title="Вы подписаны" to="/artists" count={data.savedList.length} />
       <div className="card-grid card-grid--artists">
-        {topArtists.map((a) => <ArtistCard key={a.uri} artist={a} />)}
+        {followedPreview.map((a) => <ArtistCard key={a.uri} artist={a} />)}
       </div>
 
-      <SectionHead title="Альбомы" to="/albums" />
+      <SectionHead title="Сохранённые альбомы" to="/albums" count={data.albums.length} />
       <div className="card-grid">
-        {topAlbums.map((a) => <AlbumCard key={a.id} album={a} />)}
+        {savedAlbums.slice(0, 6).map((a) => <AlbumCard key={a.id} album={a} />)}
       </div>
     </div>
   );
