@@ -5,15 +5,19 @@
   "type": "module",
   "scripts": {
     "export": "bun run export.ts",
-    "export:fast": "bun run export.ts --no-playcounts",
+    "export:fast": "bun run export.ts --skip-albums --skip-overview",
+    "import:history": "bun run importHistory.ts",
     "dev": "bun --hot run server.ts",
     "start": "bun run server.ts",
     "build": "bun build web/app.tsx --outdir web/dist --target browser --minify",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "antd": "^6.7.5",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",

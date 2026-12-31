@@ -2,3 +2,6 @@ node_modules/
 web/dist/
 .DS_Store
 *.log
+
+# Personal listening history (imported from Spotify's Extended streaming history)
+data/plays.json

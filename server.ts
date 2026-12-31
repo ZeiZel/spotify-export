@@ -17,6 +17,49 @@ if (!built.success) {
   throw new Error('Bun.build failed');
 }
 
+let cache: { key: string; data: any } | null = null;
+
+async function loadData() {
+  const dataFile = Bun.file(join(ROOT, 'data/spotify.json'));
+  if (!(await dataFile.exists())) return null;
+  const playsFile = Bun.file(join(ROOT, 'data/plays.json'));
+  const hasPlays = await playsFile.exists();
+  const key = `${dataFile.lastModified}:${hasPlays ? playsFile.lastModified : 0}`;
+  if (cache && cache.key === key) return cache.data;
+
+  const data = await dataFile.json();
+  if (hasPlays) {
+    const plays = await playsFile.json() as {
+      importedAt?: string;
+      totals?: { plays?: number; msPlayed?: number; firstPlayed?: string | null; lastPlayed?: string | null };
+      tracks?: Record<string, { plays?: number; msPlayed?: number; lastPlayed?: string | null }>;
+    };
+    const tracks = plays.tracks ?? {};
+    for (const song of data.songs as { uri: string; plays?: number; msPlayed?: number; lastPlayed?: string | null }[]) {
+      const p = tracks[song.uri];
+      song.plays = p?.plays ?? 0;
+      song.msPlayed = p?.msPlayed ?? 0;
+      song.lastPlayed = p?.lastPlayed ?? null;
+    }
+    const byUri = new Map<string, { plays?: number }>((data.songs as { uri: string; plays?: number }[]).map((s) => [s.uri, s]));
+    for (const album of data.albums as { songs: string[]; plays?: number }[]) {
+      album.plays = (album.songs ?? []).reduce((sum, uri) => sum + (byUri.get(uri)?.plays ?? 0), 0);
+    }
+    for (const artist of data.savedList as { songs: string[]; plays?: number }[]) {
+      artist.plays = (artist.songs ?? []).reduce((sum, uri) => sum + (byUri.get(uri)?.plays ?? 0), 0);
+    }
+    data.meta.plays = {
+      totalPlays: plays.totals?.plays ?? 0,
+      totalMs: plays.totals?.msPlayed ?? 0,
+      firstPlayed: plays.totals?.firstPlayed ?? null,
+      lastPlayed: plays.totals?.lastPlayed ?? null,
+      importedAt: plays.importedAt,
+    };
+  }
+  cache = { key, data };
+  return data;
+}
+
 const oembedCache = new Map<string, { thumbnail_url?: string; title?: string }>();
 
 const server = Bun.serve({
@@ -29,23 +72,22 @@ const server = Bun.serve({
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       });
     }
-    if (url.pathname === '/app.js' || url.pathname === '/app.js.map') {
-      return new Response(Bun.file(join(ROOT, 'web/dist', url.pathname.slice(1))));
+    if (url.pathname === '/app.js' || url.pathname === '/app.js.map' || url.pathname === '/app.css' || url.pathname === '/app.css.map') {
+      const file = Bun.file(join(ROOT, 'web/dist', url.pathname.slice(1)));
+      if (await file.exists()) return new Response(file);
+      return new Response('Not built', { status: 404 });
     }
     if (url.pathname === '/styles.css') {
       return new Response(Bun.file(join(ROOT, 'web/styles.css')), {
         headers: { 'Content-Type': 'text/css; charset=utf-8' },
       });
     }
-    if (url.pathname === '/api/data' || url.pathname === '/data/spotify.json') {
-      const file = Bun.file(join(ROOT, 'data/spotify.json'));
-      if (!(await file.exists())) {
-        return Response.json({ error: 'Export not found. Run `bun run export` first.' }, { status: 404 });
-      }
-      return new Response(file, { headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' } });
+    if (url.pathname === '/api/data') {
+      const data = await loadData();
+      if (!data) return Response.json({ error: 'Export not found. Run bun run export first.' }, { status: 404 });
+      return Response.json(data, { headers: { 'Cache-Control': 'no-cache' } });
     }
-    // Public Spotify oEmbed proxy: used to lazily recover a missing cover URL
-    // (no credentials, no user data, only public cover metadata).
+    // Public Spotify oEmbed proxy: used to lazily recover a missing cover URL.
     if (url.pathname === '/api/oembed') {
       const uri = url.searchParams.get('url');
       if (!uri || !/^spotify:(track|album|artist|playlist):[A-Za-z0-9]+$/.test(uri)) {

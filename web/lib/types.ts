@@ -6,6 +6,7 @@ export interface Account {
   product?: string | null;
 }
 
+/** Canonical genre enum from the original brief; derived from Spotify genres. */
 export enum Genre {
   METAL = 'METAL',
   METALCORE = 'METALCORE',
@@ -35,46 +36,65 @@ export interface Song extends Metadata, Status {
   addedAt: string | null;
   addedBy: string | null;
   playlists: string[];
-  playcount: number | null;
-  popularity: number | null;
   durationMs: number | null;
-  trackNumber: number | null;
-  explicit: boolean | null;
-  releaseDate: string | null;
+  explicit: boolean;
   artists: string[];
   artistUris: string[];
   albumId: string | null;
+  albumUri: string | null;
   albumName: string | null;
+  releaseDate: string | null;
   externalUrl: string;
+  /** Real genres from Spotify Web API (artist genres, deduplicated). */
+  genres: string[];
+  /** Derived subset mapped to the Genre enum. */
   genre: Genre[];
-  rawGenres: string[];
-  genreSource: 'spotify' | 'heuristic' | 'unknown';
+  /** Personal plays, merged from an imported Spotify streaming history. */
+  plays?: number | null;
+  msPlayed?: number | null;
+  lastPlayed?: string | null;
 }
 
-export interface Album extends Metadata, SongList, Status {
+export interface AlbumTrack {
+  uri: string;
+  name: string | null;
+  artists: string[];
+  artistUris: string[];
+  durationMs: number | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  explicit: boolean;
+  inLibrary?: boolean;
+}
+
+export interface Album extends Metadata, Status {
   kind: 'Album';
   id: string;
   uri: string;
   releaseDate: string | null;
+  albumType: string | null;
   artists: string[];
   artistUris: string[];
+  songs: string[];
+  tracks?: AlbumTrack[];
   songCount: number;
+  librarySongCount?: number;
   externalUrl: string;
+  genres: string[];
   genre: Genre[];
-  rawGenres: string[];
-  genreSource: 'spotify' | 'heuristic' | 'unknown';
+  plays?: number;
 }
 
-export interface Playlist extends Metadata, SongList {
-  kind: 'Playlist';
+export interface ArtistAlbum {
+  kind: 'Album';
   id: string;
   uri: string;
-  description: string | null;
-  format: string | null;
-  owner: string | null;
-  public: boolean | null;
-  createdAt: string | null;
-  songItems?: { uri: string; addedAt: string | null; addedBy: string | null }[];
+  name: string | null;
+  cover?: string | null;
+  releaseDate: string | null;
+  albumType?: string | null;
+  like?: boolean;
+  songs: string[];
   songCount: number;
   externalUrl: string;
 }
@@ -83,41 +103,58 @@ export interface Author extends Metadata {
   kind: 'Author';
   id: string;
   uri: string;
+  genres: string[];
   genre: Genre[];
-  rawGenres: string[];
-  genreSource: 'spotify' | 'heuristic' | 'unknown';
-  albums: Album[];
-  libraryAlbums: string[];
   saved: boolean;
   followers: number | null;
   monthlyListeners: number | null;
+  popularity: number | null;
   biography: string | null;
+  albums: ArtistAlbum[];
+  libraryAlbums: string[];
   songs: string[];
+  songCount: number;
+  externalUrl: string;
+  plays?: number;
+}
+
+export interface Playlist extends Metadata {
+  kind: 'Playlist';
+  id: string;
+  uri: string;
+  description: string | null;
+  format: string | null;
+  owner: string | null;
+  public: boolean | null;
+  createdAt: string | null;
+  songs: string[];
+  songItems?: { uri: string; addedAt: string | null; addedBy: string | null }[];
   songCount: number;
   externalUrl: string;
 }
 
-/** Shape from the user's specification. */
-export interface Spotify extends Account {
-  savedList: Author[];
-  playlists: Playlist[];
+export interface PlaysMeta {
+  totalPlays: number;
+  totalMs: number;
+  firstPlayed?: string | null;
+  lastPlayed?: string | null;
+  importedAt?: string;
 }
 
-/** Shape written by export.ts to data/spotify.json. */
 export interface SpotifyExport {
   account: Account;
   meta: {
     exportedAt: string;
-    source: string;
-    api: string;
-    genreSource: string;
+    genresSource?: string;
     counts: {
       songs: number;
       albums: number;
       artists: number;
       playlists: number;
       likedSongs: number;
+      artistsWithSpotifyGenres?: number;
     };
+    plays?: PlaysMeta;
   };
   savedList: Author[];
   playlists: Playlist[];
@@ -132,13 +169,4 @@ export const GENRE_LABELS: Record<Genre, string> = {
   [Genre.RAP]: 'Rap',
   [Genre.EDM]: 'EDM',
   [Genre.WITCHHOUSE]: 'Witchhouse',
-};
-
-export const GENRE_COLORS: Record<Genre, string> = {
-  [Genre.METAL]: '#4be3b5',
-  [Genre.METALCORE]: '#39c8f0',
-  [Genre.POSTHARDCORE]: '#7ce7ff',
-  [Genre.RAP]: '#a6f4c5',
-  [Genre.EDM]: '#38bdf8',
-  [Genre.WITCHHOUSE]: '#6dd5ed',
 };

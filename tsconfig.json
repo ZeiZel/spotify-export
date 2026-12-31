@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["bun-types"]
   },
-  "include": ["export.ts", "server.ts", "web/**/*.ts", "web/**/*.tsx"]
+  "include": ["export.ts", "importHistory.ts", "server.ts", "web/**/*.ts", "web/**/*.tsx"]
 }
