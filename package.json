@@ -1,0 +1,24 @@
+{
+  "name": "spotify-export",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "export": "bun run export.ts",
+    "export:fast": "bun run export.ts --no-playcounts",
+    "dev": "bun --hot run server.ts",
+    "start": "bun run server.ts",
+    "build": "bun build web/app.tsx --outdir web/dist --target browser --minify",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "^5.8.0"
+  }
+}
